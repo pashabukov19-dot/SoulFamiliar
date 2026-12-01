@@ -364,7 +364,6 @@ public class Familiar {
                     desired = PoseState.jumpscare(yawToPlayer);
                     desired.bodyX = -8.0f;
                 } else if (ownerLooking && (tickCount - lastMandatoryBowTick) > 90L) {
-                    // Mandatory respectful bow to Повелитель whenever approached and looked at
                     lastMandatoryBowTick = tickCount;
                     this.mode = FamiliarMode.BOW;
                     this.pointTarget = player.position();
@@ -374,14 +373,13 @@ public class Familiar {
                     this.standFreeWillPose = null;
                     desired = PoseState.bow(yawBetween(standPos, player.position()));
                 } else if (roamEnabled) {
-                    // Stand free-will: autonomous walks + characterful pauses & gestures
                     if (roamGoal == null || roamGoal.distanceTo(player.position()) > 21.0) {
                         if (roamPauseTicks > 0) {
                             roamPauseTicks--;
                         }
 
                         if (roamPauseTicks <= 0) {
-                            roamGoal = WorldScout.pickInterestingRoamTarget(level, player, standPos);
+                            roamGoal = WorldScout.pickInterestingRoamTarget(level, player, standPos, false);
                             standFreeWillActionTimer = 0;
                             standFreeWillPose = null;
                         } else {
@@ -673,7 +671,7 @@ public class Familiar {
                 player.getZ() + Mth.cos(rad) * shoulderDist
         );
 
-        if (currentSkullPos == null || currentSkullPos.distanceToSqr(player.position()) > 900.0) {
+        if (currentSkullPos == null || currentSkullPos.distanceToSqr(player.position()) > 1225.0) {
             currentSkullPos = shoulderPos;
         }
 
@@ -697,7 +695,7 @@ public class Familiar {
                 targetPos = goToDestination.add(0, 0.85 + Math.sin(tickCount * 0.10) * 0.12, 0);
                 targetYaw = yawBetween(currentSkullPos, goToDestination);
                 targetPitch = 18.0f;
-                moveLerp = 0.045;
+                moveLerp = 0.060;
             }
         } else if (inspectTicksLeft > 0 && inspectFocusPos != null) {
             inspectTicksLeft--;
@@ -709,14 +707,14 @@ public class Familiar {
             }
             targetYaw = yawBetween(currentSkullPos, inspectFocusPos);
             targetPitch = pitchBetween(currentSkullPos, inspectFocusPos);
-            moveLerp = 0.036;
+            moveLerp = 0.050;
         } else if (mode == FamiliarMode.STALK) {
             Entity target = findEntityByUuid(level, stalkTargetUuid);
             if (target != null && target.isAlive() && target.distanceToSqr(player) <= 625.0) {
                 targetPos = target.getEyePosition().subtract(target.getLookAngle().scale(1.4)).add(0, 0.55, 0);
                 targetYaw = yawBetween(currentSkullPos, target.getEyePosition());
                 targetPitch = 12.0f;
-                moveLerp = 0.045;
+                moveLerp = 0.055;
             } else {
                 mode = FamiliarMode.IDLE;
             }
@@ -754,34 +752,34 @@ public class Familiar {
             moveLerp = 0.065;
         } else if (roamEnabled && mode != FamiliarMode.FOLLOW) {
             double distFromOwner = currentSkullPos.distanceTo(player.position());
-            if (distFromOwner > 23.5 || roamGoal == null || roamGoal.distanceTo(player.position()) > 22.5) {
-                roamGoal = WorldScout.pickInterestingRoamTarget(level, player, currentSkullPos);
+            if (distFromOwner > 28.0 || roamGoal == null || roamGoal.distanceTo(player.position()) > 26.0) {
+                roamGoal = WorldScout.pickInterestingRoamTarget(level, player, currentSkullPos, true);
                 roamPauseTicks = 0;
             }
 
             double distToGoal = currentSkullPos.distanceTo(roamGoal);
-            if (distToGoal < 0.65) {
+            if (distToGoal < 0.85) {
                 if (roamPauseTicks <= 0) {
-                    roamPauseTicks = 60 + rng.nextInt(75);
+                    roamPauseTicks = 25 + rng.nextInt(40);
                 }
                 roamPauseTicks--;
                 if (roamPauseTicks <= 0) {
-                    roamGoal = WorldScout.pickInterestingRoamTarget(level, player, currentSkullPos);
+                    roamGoal = WorldScout.pickInterestingRoamTarget(level, player, currentSkullPos, true);
                 }
-                targetPos = roamGoal.add(0, Math.sin((tickCount + index * 13) * 0.08) * 0.14, 0);
+                targetPos = roamGoal.add(0, Math.sin((tickCount + index * 13) * 0.08) * 0.16, 0);
                 if (hiveFocus != null) {
                     targetYaw = yawBetween(currentSkullPos, hiveFocus);
                     targetPitch = pitchBetween(currentSkullPos, hiveFocus);
                 } else {
-                    targetYaw = yawBetween(currentSkullPos, roamGoal) + Mth.sin(tickCount * 0.045f) * 40.0f;
-                    targetPitch = 12.0f + Mth.cos(tickCount * 0.06f) * 9.0f;
+                    targetYaw = yawBetween(currentSkullPos, roamGoal) + Mth.sin(tickCount * 0.055f) * 45.0f;
+                    targetPitch = 10.0f + Mth.cos(tickCount * 0.06f) * 10.0f;
                 }
-                moveLerp = 0.028;
+                moveLerp = 0.035;
             } else {
                 targetPos = roamGoal;
                 targetYaw = yawBetween(currentSkullPos, roamGoal);
                 targetPitch = pitchBetween(currentSkullPos, roamGoal);
-                moveLerp = 0.022;
+                moveLerp = 0.055;
             }
         }
 

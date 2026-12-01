@@ -348,7 +348,6 @@ public final class WorldScout {
         String q = rawQuery.toLowerCase(Locale.ROOT).replace("?", "").replace("!", "").trim();
         if (q.isEmpty()) return null;
 
-        // 1. Check opened chests memory first if user asks about items inside chests or a chest
         HiveMemory.OpenedChestRecord chestRec = HiveMemory.getInstance().searchOpenedChests(q, level.dimension(), owner.position());
         if (chestRec != null) {
             Vec3 chestCenter = Vec3.atCenterOf(chestRec.pos());
@@ -364,14 +363,12 @@ public final class WorldScout {
             );
         }
 
-        // 2. Check shared HiveMemory discoveries
         HiveMemory.MemoryEntry mem = HiveMemory.getInstance().searchMemory(q, owner.position(), currentTick);
         if (mem != null) {
             double dist = owner.getEyePosition().distanceTo(mem.pos());
             return new SearchResult(mem.label(), mem.pos(), dist, relativeDirection(owner, mem.pos()), mem.discoveredBy(), null);
         }
 
-        // 3. Check players
         Player bestPlayer = null;
         double bestPlayerDist = 45.0 * 45.0;
         for (Player p : level.players()) {
@@ -390,7 +387,6 @@ public final class WorldScout {
             return new SearchResult("игрок " + bestPlayer.getName().getString(), bestPlayer.getEyePosition(), dist, relativeDirection(owner, bestPlayer.position()), null, null);
         }
 
-        // 4. Check ground item drops (ItemEntity)
         ItemEntity bestDrop = null;
         double bestDropDist = 34.0 * 34.0;
         for (ItemEntity ie : level.getEntitiesOfClass(ItemEntity.class, new AABB(searchOrigin, searchOrigin).inflate(34.0), e -> e.isAlive() && !e.getItem().isEmpty())) {
@@ -409,7 +405,6 @@ public final class WorldScout {
             return new SearchResult("дроп «" + st.getHoverName().getString() + "» x" + st.getCount(), bestDrop.position(), dist, relativeDirection(owner, bestDrop.position()), null, null);
         }
 
-        // 5. Check living entities / mobs
         String entityHint = mapRussianEntityHint(q);
         Entity bestEntity = null;
         double bestEntityDist = 36.0 * 36.0;
@@ -433,7 +428,6 @@ public final class WorldScout {
             return new SearchResult(bestEntity.getName().getString(), bestEntity.getEyePosition(), dist, relativeDirection(owner, bestEntity.position()), null, null);
         }
 
-        // 6. Check blocks
         BlockPos center = BlockPos.containing(searchOrigin);
         BlockPos bestBlockPos = null;
         String bestBlockLabel = null;
@@ -499,61 +493,77 @@ public final class WorldScout {
     }
 
     public static Vec3 pickInterestingRoamTarget(ClientLevel level, LocalPlayer owner, Vec3 currentPos) {
+        return pickInterestingRoamTarget(level, owner, currentPos, false);
+    }
+
+    public static Vec3 pickInterestingRoamTarget(ClientLevel level, LocalPlayer owner, Vec3 currentPos, boolean flying) {
         ThreadLocalRandom rng = ThreadLocalRandom.current();
         if (level == null || owner == null) return currentPos;
 
-        if (rng.nextDouble() < 0.72) {
-            List<ItemEntity> drops = level.getEntitiesOfClass(ItemEntity.class, new AABB(currentPos, currentPos).inflate(14.0), e -> e.isAlive() && !e.getItem().isEmpty());
+        double hoverBoost = flying ? (1.4 + rng.nextDouble() * 2.2) : 0.0;
+
+        if (rng.nextDouble() < 0.65) {
+            List<ItemEntity> drops = level.getEntitiesOfClass(ItemEntity.class, new AABB(owner.position(), owner.position()).inflate(20.0), e -> e.isAlive() && !e.getItem().isEmpty());
             if (!drops.isEmpty()) {
                 ItemEntity chosenDrop = drops.get(rng.nextInt(drops.size()));
-                return chosenDrop.position().add((rng.nextDouble() - 0.5) * 1.2, 0.3, (rng.nextDouble() - 0.5) * 1.2);
+                return chosenDrop.position().add((rng.nextDouble() - 0.5) * 1.4, flying ? 1.1 : 0.3, (rng.nextDouble() - 0.5) * 1.4);
             }
 
-            List<Entity> nearby = level.getEntities(owner, owner.getBoundingBox().inflate(16.0), e ->
+            List<Entity> nearby = level.getEntities(owner, owner.getBoundingBox().inflate(22.0), e ->
                     e.isAlive() && e != owner && !(e instanceof ArmorStand) && !(e instanceof ItemEntity)
             );
             if (!nearby.isEmpty()) {
                 Entity chosen = nearby.get(rng.nextInt(nearby.size()));
-                return chosen.position().add((rng.nextDouble() - 0.5) * 2.2, 0.0, (rng.nextDouble() - 0.5) * 2.2);
+                return chosen.position().add((rng.nextDouble() - 0.5) * 2.5, flying ? 1.5 : 0.0, (rng.nextDouble() - 0.5) * 2.5);
             }
 
-            BlockPos base = BlockPos.containing(currentPos);
-            for (int attempt = 0; attempt < 36; attempt++) {
-                BlockPos sample = base.offset(rng.nextInt(-10, 11), rng.nextInt(-3, 4), rng.nextInt(-10, 11));
+            BlockPos base = BlockPos.containing(owner.position());
+            for (int attempt = 0; attempt < 40; attempt++) {
+                BlockPos sample = base.offset(rng.nextInt(-14, 15), rng.nextInt(-4, 5), rng.nextInt(-14, 15));
                 if (classifyNotableBlock(level.getBlockState(sample)) != null) {
-                    return Vec3.atCenterOf(sample);
+                    return Vec3.atCenterOf(sample).add(0, flying ? 1.2 : 0.0, 0);
                 }
             }
         }
 
-        for (int attempt = 0; attempt < 18; attempt++) {
+        double maxOwnerDist = flying ? 24.0 : 19.0;
+        for (int attempt = 0; attempt < 24; attempt++) {
             double angle = rng.nextDouble() * Math.PI * 2.0;
-            double radius = 2.0 + rng.nextDouble() * 7.5;
-            double tx = currentPos.x + Math.cos(angle) * radius;
-            double tz = currentPos.z + Math.sin(angle) * radius;
-            if (Math.hypot(tx - owner.getX(), tz - owner.getZ()) > 18.0) continue;
-            BlockPos walkPos = findWalkableGroundNear(level, tx, currentPos.y, tz);
+            double radius = (flying ? 5.5 : 3.5) + rng.nextDouble() * (flying ? 12.5 : 9.5);
+            double tx = owner.getX() + Math.cos(angle) * radius;
+            double tz = owner.getZ() + Math.sin(angle) * radius;
+            if (Math.hypot(tx - owner.getX(), tz - owner.getZ()) > maxOwnerDist) continue;
+            BlockPos walkPos = findWalkableGroundNear(level, tx, owner.getY(), tz);
             if (walkPos != null) {
-                return new Vec3(walkPos.getX() + 0.5, walkPos.getY() + 1.0, walkPos.getZ() + 0.5);
+                return new Vec3(walkPos.getX() + 0.5, walkPos.getY() + 1.0 + hoverBoost, walkPos.getZ() + 0.5);
             }
         }
 
-        return new Vec3(currentPos.x + 1.5, currentPos.y, currentPos.z + 1.5);
+        double fallbackAngle = rng.nextDouble() * Math.PI * 2.0;
+        double fallbackDist = flying ? 8.0 : 4.5;
+        return new Vec3(
+                owner.getX() + Math.cos(fallbackAngle) * fallbackDist,
+                owner.getY() + (flying ? 2.2 : 0.0),
+                owner.getZ() + Math.sin(fallbackAngle) * fallbackDist
+        );
     }
 
     private static BlockPos findWalkableGroundNear(ClientLevel level, double x, double refY, double z) {
         int bx = MthFloor(x);
         int bz = MthFloor(z);
-        int startY = MthFloor(refY) + 2;
-        int minY = MthFloor(refY) - 4;
+        int startY = MthFloor(refY) + 4;
+        int minY = MthFloor(refY) - 6;
         for (int y = startY; y >= minY; y--) {
             BlockPos below = new BlockPos(bx, y - 1, bz);
             BlockPos at = new BlockPos(bx, y, bz);
             BlockPos above = new BlockPos(bx, y + 1, bz);
-            if (!level.getBlockState(below).isAir()
-                    && level.getBlockState(below).isSolid()
-                    && level.getBlockState(at).isAir()
-                    && level.getBlockState(above).isAir()) {
+            BlockState belowState = level.getBlockState(below);
+            BlockState atState = level.getBlockState(at);
+            BlockState aboveState = level.getBlockState(above);
+            if (!belowState.isAir()
+                    && belowState.isSolid()
+                    && (atState.isAir() || atState.canBeReplaced())
+                    && (aboveState.isAir() || aboveState.canBeReplaced())) {
                 return below;
             }
         }
