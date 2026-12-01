@@ -29,11 +29,19 @@ public final class GroqBrain {
     private static final Gson GSON = new Gson();
     private static final Pattern ACTION_TAG_PATTERN = Pattern.compile("\\[(ACTION:[A-Z_]+)\\]", Pattern.CASE_INSENSITIVE);
 
+    private static final String LOCAL_BRAIN_URL = "http://127.0.0.1:8765/api/chat";
+    private static final long LOCAL_BRAIN_RETRY_COOLDOWN_MS = 30_000L;
+
+    private final HttpClient localBrainClient = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofMillis(1200))
+            .build();
+
     private final AtomicBoolean requestInFlight = new AtomicBoolean(false);
     private volatile String lastWorkingModel = FamiliarConfig.DEFAULT_PRIMARY_MODEL;
     private volatile String lastStatusInfo = "Ожидание первого запроса";
     private volatile boolean warnedAboutFailure = false;
     private volatile long rateLimitedUntilMs = 0L;
+    private volatile long localBrainRetryAfterMs = 0L;
 
     private String cachedProxySpec = null;
     private HttpClient cachedClient = null;
@@ -59,6 +67,7 @@ public final class GroqBrain {
     public void resetFailureWarning() {
         this.warnedAboutFailure = false;
         this.rateLimitedUntilMs = 0L;
+        this.localBrainRetryAfterMs = 0L;
     }
 
     private synchronized HttpClient getClientForConfig(FamiliarConfig cfg) {
@@ -89,12 +98,27 @@ public final class GroqBrain {
 
     public void testConnectionAsync(Minecraft client) {
         FamiliarConfig cfg = FamiliarConfig.getInstance();
-        if (!cfg.hasActiveAi()) {
-            FamiliarManager.notifyPlayer(client, "Сначала введи ключ: .f ключ gsk_...", ChatFormatting.YELLOW);
-            return;
-        }
-        FamiliarManager.notifyPlayer(client, "Проверяю связь с нейросетью...", ChatFormatting.GRAY);
+        this.localBrainRetryAfterMs = 0L;
+        FamiliarManager.notifyPlayer(client, "Проверяю связь с внешним Мозгом и нейросетью...", ChatFormatting.GRAY);
+
         CompletableFuture.supplyAsync(() -> {
+            String localAns = callLocalBrainRaw(
+                    "Игнис",
+                    "Озорной",
+                    "",
+                    "",
+                    "",
+                    "Скажи одной короткой фразой, что связь с внешним Мозгом установлена."
+            );
+            if (localAns != null && !localAns.isBlank()) {
+                this.lastWorkingModel = "SoulFamiliar Brain (127.0.0.1:8765)";
+                this.lastStatusInfo = "OK (внешний Мозг Акта 3)";
+                return localAns;
+            }
+            if (!cfg.hasActiveAi()) {
+                this.lastStatusInfo = "Внешний Мозг выключен, а ключ Groq в моде не задан (.f ключ gsk_...)";
+                return null;
+            }
             String sys = "Ты дух-фамильяр. Ответь одной короткой фразой на русском, обращаясь к хозяину «Повелитель».";
             String usr = "Скажи, что эфирная связь успешно установлена.";
             return executeWithCascade(cfg, sys, usr);
@@ -102,7 +126,7 @@ public final class GroqBrain {
             if (client == null) return;
             client.execute(() -> {
                 if (ans != null && !ans.isBlank()) {
-                    FamiliarManager.notifyPlayer(client, "УСПЕХ! Модель [" + lastWorkingModel + "] ответила: «" + ans + "»", ChatFormatting.GREEN);
+                    FamiliarManager.notifyPlayer(client, "УСПЕХ! [" + lastWorkingModel + "] ответил: «" + ans + "»", ChatFormatting.GREEN);
                 } else {
                     FamiliarManager.notifyPlayer(client, "ОШИБКА СВЯЗИ: " + lastStatusInfo, ChatFormatting.RED);
                 }
@@ -121,12 +145,11 @@ public final class GroqBrain {
             Runnable onFallback
     ) {
         FamiliarConfig cfg = FamiliarConfig.getInstance();
-        if (!cfg.hasActiveAi()) {
-            onFallback.run();
-            return;
-        }
+        boolean canTryLocal = System.currentTimeMillis() >= localBrainRetryAfterMs;
+        boolean canTryDirect = cfg.hasActiveAi()
+                && (System.currentTimeMillis() >= rateLimitedUntilMs || !cfg.getBackupApiUrl().isBlank());
 
-        if (System.currentTimeMillis() < rateLimitedUntilMs && cfg.getBackupApiUrl().isBlank()) {
+        if (!canTryLocal && !canTryDirect) {
             onFallback.run();
             return;
         }
@@ -135,32 +158,99 @@ public final class GroqBrain {
             return;
         }
 
+        final String companionsLine = buildCompanionsLine(speaker, allFamiliars);
         final String systemPrompt = buildSystemPrompt(speaker, allFamiliars);
         final String userPrompt = buildUserPrompt(worldContext, chatTranscript, triggerInstruction);
 
-        CompletableFuture.supplyAsync(() -> executeWithCascade(cfg, systemPrompt, userPrompt))
-                .whenComplete((rawContent, throwable) -> {
-                    requestInFlight.set(false);
-                    if (client == null) return;
-                    client.execute(() -> {
-                        if (throwable != null || rawContent == null || rawContent.isBlank()) {
-                            if (!warnedAboutFailure) {
-                                warnedAboutFailure = true;
-                                FamiliarManager.notifyPlayer(client,
-                                        "Нейросеть не ответила (" + lastStatusInfo + "). Проверь .f тест ии",
-                                        ChatFormatting.YELLOW);
-                            }
-                            onFallback.run();
-                        } else {
-                            AiReply parsed = parseReplyAndTags(rawContent);
-                            if (parsed.text().isBlank()) {
-                                onFallback.run();
-                            } else {
-                                onSuccess.accept(parsed);
-                            }
-                        }
-                    });
-                });
+        CompletableFuture.supplyAsync(() -> {
+            if (canTryLocal) {
+                String localReply = callLocalBrainRaw(
+                        speaker.getName(),
+                        speaker.getMood().getRussianLabel(),
+                        companionsLine,
+                        worldContext,
+                        chatTranscript,
+                        triggerInstruction
+                );
+                if (localReply != null && !localReply.isBlank()) {
+                    this.lastWorkingModel = "SoulFamiliar Brain (127.0.0.1:8765)";
+                    this.lastStatusInfo = "OK (внешний Мозг Акта 3)";
+                    return localReply;
+                }
+                this.localBrainRetryAfterMs = System.currentTimeMillis() + LOCAL_BRAIN_RETRY_COOLDOWN_MS;
+            }
+
+            if (canTryDirect) {
+                return executeWithCascade(cfg, systemPrompt, userPrompt);
+            }
+            return null;
+        }).whenComplete((rawContent, throwable) -> {
+            requestInFlight.set(false);
+            if (client == null) return;
+            client.execute(() -> {
+                if (throwable != null || rawContent == null || rawContent.isBlank()) {
+                    if (!warnedAboutFailure && cfg.hasActiveAi()) {
+                        warnedAboutFailure = true;
+                        FamiliarManager.notifyPlayer(client,
+                                "Нейросеть не ответила (" + lastStatusInfo + "). Проверь .f тест ии",
+                                ChatFormatting.YELLOW);
+                    }
+                    onFallback.run();
+                } else {
+                    AiReply parsed = parseReplyAndTags(rawContent);
+                    if (parsed.text().isBlank()) {
+                        onFallback.run();
+                    } else {
+                        onSuccess.accept(parsed);
+                    }
+                }
+            });
+        });
+    }
+
+    private String callLocalBrainRaw(
+            String familiarName,
+            String moodLabel,
+            String companionsLine,
+            String worldContext,
+            String chatTranscript,
+            String triggerInstruction
+    ) {
+        try {
+            JsonObject root = new JsonObject();
+            root.addProperty("familiar_name", familiarName != null ? familiarName : "Игнис");
+            root.addProperty("mood", moodLabel != null ? moodLabel : "Озорной");
+            root.addProperty("sender", "Повелитель");
+            root.addProperty("message", triggerInstruction != null ? triggerInstruction : "");
+            root.addProperty("world_context", worldContext != null ? worldContext : "");
+            root.addProperty("chat_transcript", chatTranscript != null ? chatTranscript : "");
+            root.addProperty("companions", companionsLine != null ? companionsLine : "");
+            root.addProperty("from_game", true);
+
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(LOCAL_BRAIN_URL))
+                    .timeout(Duration.ofSeconds(18))
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(GSON.toJson(root)))
+                    .build();
+
+            HttpResponse<String> response = localBrainClient.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                return null;
+            }
+
+            JsonObject json = JsonParser.parseString(response.body()).getAsJsonObject();
+            JsonElement replyEl = json.get("reply");
+            if (replyEl == null || replyEl.isJsonNull()) {
+                return null;
+            }
+            String raw = replyEl.getAsString().trim();
+            raw = raw.replaceAll("(?s)<think>.*?</think>", "").trim();
+            return raw.isBlank() ? null : raw;
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     private String executeWithCascade(FamiliarConfig cfg, String systemPrompt, String userPrompt) {
@@ -339,7 +429,7 @@ public final class GroqBrain {
         return url.contains("localhost") || url.contains("127.0.0.1");
     }
 
-    private static String buildSystemPrompt(Familiar speaker, List<Familiar> allFamiliars) {
+    private static String buildCompanionsLine(Familiar speaker, List<Familiar> allFamiliars) {
         StringBuilder companions = new StringBuilder();
         for (Familiar f : allFamiliars) {
             if (f != speaker) {
@@ -347,9 +437,13 @@ public final class GroqBrain {
                 companions.append(f.getName()).append(" (настроение: ").append(f.getMood().getRussianLabel()).append(")");
             }
         }
-        String companionsLine = companions.isEmpty()
+        return companions.isEmpty()
                 ? "Ты единственный призванный дух в свите."
                 : "Другие духи в свите: " + companions + ". Вы связаны незримой эфирной нитью душ.";
+    }
+
+    private static String buildSystemPrompt(Familiar speaker, List<Familiar> allFamiliars) {
+        String companionsLine = buildCompanionsLine(speaker, allFamiliars);
 
         return "Ты — бессмертный дух-фамильяр по имени " + speaker.getName() + " в мире Minecraft (стилистика тёмного фэнтези и D&D). "
                 + "Твоё текущее настроение: " + speaker.getMood().getRussianLabel() + ".\n"
